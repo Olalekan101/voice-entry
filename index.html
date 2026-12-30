@@ -8,14 +8,24 @@
 <style>
   main { max-width: 30rem; margin: auto; padding: 1rem; }
   #tabs label { padding: 1rem; font-size: 1.15rem; text-align: left; }
-  #mic { width: 9rem; height: 9rem; border-radius: 50%; font-size: 3rem; display: block; margin: 1rem auto .5rem; }
-  #mic.on { box-shadow: 0 0 0 .7rem rgba(255,193,7,.3); }
+  #wave { display: flex; justify-content: center; align-items: center; gap: 6px; height: 3.5rem; }
+  #wave i { width: 7px; height: 8px; border-radius: 4px; background: #6c757d; }
+  #wave.on i { background: #ffc107; animation: wave 1.2s ease-in-out infinite; }
+  #wave.talk i { background: #20c997; animation: wave .45s ease-in-out infinite; }
+  #wave i:nth-child(2n) { animation-delay: .15s !important; }
+  #wave i:nth-child(3n) { animation-delay: .3s !important; }
+  @keyframes wave { 50% { height: 2.8rem; } }
+  #wave.on:not(.talk) i { transform: scaleY(.5); }
+  @media (prefers-reduced-motion: reduce) { #wave i { animation: none !important; height: 1.5rem; } }
   .score { font-size: 2.5rem; font-weight: 700; line-height: 1; }
 </style>
 </head>
 <body>
 <main>
-  <p class="text-secondary mb-1" id="title"></p>
+  <div class="d-flex justify-content-between align-items-center mb-2">
+    <span class="text-secondary" id="title"></span>
+    <button id="close" class="btn btn-outline-secondary btn-sm">✕ Close</button>
+  </div>
   <p id="note" class="text-center py-4">Connecting to your score sheet…</p>
 
   <section id="pick" hidden>
@@ -40,7 +50,8 @@
       <div><div class="h4 mb-0" id="current"></div><div class="small text-secondary" id="progress"></div></div>
       <button id="switch" class="btn btn-outline-light btn-sm">Switch assessment</button>
     </div>
-    <button id="mic" class="btn btn-warning" aria-label="Tap and speak">🎤</button>
+    <div id="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+    <button id="mic" class="btn btn-warning btn-lg w-100 mb-2">🎤 Tap and speak</button>
     <div id="status" class="text-center mb-3" role="status"></div>
     <div id="card"></div>
     <ul id="list" class="list-group mb-2"></ul>
@@ -48,11 +59,20 @@
   </section>
 </main>
 
+<dialog id="ask" class="border rounded-3 p-3 bg-body text-body" style="max-width:22rem">
+  <p id="askText"></p>
+  <div class="d-grid gap-2">
+    <button class="btn btn-success" id="askSave">Save</button>
+    <button class="btn btn-outline-danger" id="askDiscard">Discard</button>
+    <button class="btn btn-outline-secondary" id="askCancel">Cancel</button>
+  </div>
+</dialog>
+
 <script>
 (function () {
 let students = [], scores = {}, tabs = [], subject = '', appOrigin = '';
 let tab = '', rec, listening = false, asking = false, saving = false, guided = false;
-let matches = [], spokenScore = null, sent = [];
+let matches = [], spokenScore = null, sent = [], next = null;
 const pending = new Map();
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const $ = id => document.getElementById(id);
@@ -158,16 +178,45 @@ const status = msg => $('status').textContent = msg;
     rec = new SR();
     rec.lang = 'en-NG';
     rec.maxAlternatives = 5;
-    rec.onresult = e => handle(Array.from(e.results[0], a => a.transcript));
-    rec.onerror = e => status(e.error === 'no-speech' ? 'I heard nothing. Tap the mic.' : `Voice error: ${e.error}`);
-    rec.onend = () => { listening = false; $('mic').classList.remove('on'); };
-    try { rec.start(); listening = true; $('mic').classList.add('on'); status('Listening…'); }
-    catch (err) { status('Tap the mic to speak.'); }
+    rec.interimResults = true;
+    rec.onspeechstart = () => $('wave').classList.add('talk');
+    rec.onspeechend = () => $('wave').classList.remove('talk');
+    rec.onresult = e => {
+      const result = e.results[0];
+      if (!result.isFinal) return status(`Hearing: “${Array.from(e.results, r => r[0].transcript).join('')}”`);
+      handle(Array.from(result, a => a.transcript));
+    };
+    rec.onerror = e => status(e.error === 'no-speech' ? 'I heard nothing. Tap the button.' : `Voice error: ${e.error}`);
+    rec.onend = () => indicate(false);
+    try { rec.start(); indicate(true); status('Listening… say the name and score'); }
+    catch (err) { status('Tap the button to speak.'); }
+  }
+  function indicate(on) {
+    listening = on;
+    $('wave').className = on ? 'on' : '';
+    $('mic').textContent = on ? '⏹ Listening… tap to stop' : '🎤 Tap and speak';
   }
   function stop() {
-    if (rec) { rec.onresult = rec.onerror = rec.onend = null; rec.abort(); }
-    listening = false;
-    $('mic').classList.remove('on');
+    if (rec) { rec.onresult = rec.onerror = rec.onend = rec.onspeechstart = rec.onspeechend = null; rec.abort(); }
+    indicate(false);
+  }
+
+  function save() {
+    stop();
+    if (!window.opener || window.opener.closed) { next = null; return status('The score sheet was closed. Reopen voice entry from it.'); }
+    sent = [...pending];
+    saving = true; render();
+    window.opener.postMessage({ type: 'voice-save', entries: sent.map(([, e]) => e) }, appOrigin);
+  }
+
+  // Runs the action straight away, or asks first if scores are unsaved
+  function leave(action) {
+    stop();
+    if (saving) { next = action; return; }
+    if (!pending.size) return action();
+    next = action;
+    $('askText').textContent = `You have ${pending.size} unsaved score(s). Save them first?`;
+    $('ask').showModal();
   }
 
   function handle(alternatives) {
@@ -181,7 +230,7 @@ const status = msg => $('status').textContent = msg;
     });
     status(`Heard: “${alternatives[0]}”`);
     if (!best.length) {
-      $('card').innerHTML = '<div class="alert alert-warning">No match. Tap the mic and say the name, then the score.</div>';
+      $('card').innerHTML = '<div class="alert alert-warning">No match. Tap the button and say the name, then the score.</div>';
       return;
     }
     matches = best.filter(x => best[0].rank - x.rank < 0.1).slice(0, 4);
@@ -209,8 +258,12 @@ const status = msg => $('status').textContent = msg;
   $('tabs').onchange = e => { tab = e.target.value; $('next').disabled = false; };
   $('next').onclick = () => guided ? openWork() : show('guide');
   $('start').onclick = () => { guided = true; openWork(); };
-  $('switch').onclick = () => { stop(); show('pick'); };
-  $('mic').onclick = () => listening ? (stop(), status('Tap the mic to speak.')) : listen();
+  $('switch').onclick = () => leave(() => show('pick'));
+  $('close').onclick = () => leave(() => window.close());
+  $('askSave').onclick = () => { $('ask').close(); save(); };
+  $('askDiscard').onclick = () => { $('ask').close(); pending.clear(); render(); next(); next = null; };
+  $('askCancel').onclick = () => { $('ask').close(); next = null; };
+  $('mic').onclick = () => listening ? (stop(), status('Tap the button to speak.')) : listen();
 
   $('card').onclick = e => {
     const b = e.target.closest('button');
@@ -226,13 +279,7 @@ const status = msg => $('status').textContent = msg;
   $('list').onclick = e => {
     if (e.target.dataset.remove && !saving) { pending.delete(e.target.dataset.remove); render(); }
   };
-  $('save').onclick = () => {
-    stop();
-    if (!window.opener) return status('The score sheet was closed. Reopen voice entry from it.');
-    sent = [...pending];
-    saving = true; render();
-    window.opener.postMessage({ type: 'voice-save', entries: sent.map(([, e]) => e) }, appOrigin);
-  };
+  $('save').onclick = save;
 
   window.addEventListener('message', e => {
     if (e.source !== window.opener || !e.origin.endsWith('.googleusercontent.com')) return;
@@ -251,8 +298,9 @@ const status = msg => $('status').textContent = msg;
         if (pending.get(key) === x) pending.delete(key);
       });
       saving = false; render(); status(`${d.message} ✅`);
+      if (next) { next(); next = null; }
     } else if (d.type === 'voice-failed') {
-      saving = false; render(); status(`Not saved: ${d.message}`);
+      saving = false; next = null; render(); status(`Not saved: ${d.message}`);
     }
   });
   window.addEventListener('beforeunload', e => { if (pending.size) e.preventDefault(); });
