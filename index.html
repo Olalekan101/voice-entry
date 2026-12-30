@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en" data-bs-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voice score entry</title>
+<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+</head>
+<body>
+<p id="note" class="text-center p-3">Connecting to your score sheet…</p>
+<div id="studentContainerx-bar" hidden><div></div></div>
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+<script>
+let students = [], scores = {}, tabs = [], textTabs = [], CLASIII = '', selectedSubject = '', appOrigin = '';
+const getTabConfigForClass = () => Object.fromEntries(tabs.map(t => [t.key, t.label]));
+const getTabMaxScore = key => tabs.find(t => t.key === key)?.max ?? null;
+const escapeHtml = v => String(v ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+
+(function () {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const pending = {};            // accepted scores, kept per class + subject
+  let rec, listening = false, matches = [], spokenScore = null;
+  const $ = id => document.getElementById(id);
+  const list = () => (pending[`${CLASIII}|${selectedSubject}`] ||= new Map());
+  const fullName = s => [s.firstName, s.middleName, s.lastName].filter(Boolean).join(' ');
+
+  document.querySelector('#studentContainerx-bar > div').insertAdjacentHTML('beforeend',
+    '<button class="btn btn-warning btn-sm" id="vOpen">🎤 Voice entry</button>');
+
+  document.body.insertAdjacentHTML('beforeend', `
+  <div class="modal fade" id="vModal" tabindex="-1" data-bs-backdrop="static">
+    <div class="modal-dialog modal-dialog-scrollable modal-fullscreen-sm-down"><div class="modal-content">
+      <div class="modal-header"><h5 class="modal-title">Voice score entry</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+      <div class="modal-body">
+        <select id="vTab" class="form-select mb-3" aria-label="Assessment"></select>
+        <button id="vMic" class="btn btn-warning btn-lg w-100"></button>
+        <div id="vStatus" class="small text-center my-2" role="status"></div>
+        <div id="vCard"></div>
+        <ul id="vList" class="list-group mb-2"></ul>
+        <button id="vSubmit" class="btn btn-success w-100"></button>
+      </div>
+    </div></div>
+  </div>`);
+
+  const modal = new bootstrap.Modal($('vModal'));
+  const status = msg => $('vStatus').textContent = msg;
+  const micLabel = () => $('vMic').textContent = listening ? '⏹ Listening… tap to stop' : '🎤 Tap and speak';
+
+  // ── Listening ─────────────────────────────
+  const BLOCKED = 'Microphone is blocked. Click the icon at the left of the address bar, set Microphone to Allow, then reload the page.';
+  let asking = false;
+
+  // Opens the browser's permission dialog if the user has not answered it yet
+  async function askForMic() {
+    asking = true;
+    status('If your browser asks, click Allow');
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream.getTracks().forEach(t => t.stop());   // only needed the permission
+      return true;
+    } catch (err) {
+      status(err.name === 'NotAllowedError' ? BLOCKED
+        : err.name === 'NotFoundError' ? 'No microphone found. Plug one in and try again.'
+        : `Could not use the microphone: ${err.name}`);
+      return false;
+    } finally { asking = false; }
+  }
+
+  async function listen() {
+    if (!SR) return status('This browser has no voice support. Use Chrome or Edge.');
+    const closed = () => !$('vModal').classList.contains('show');
+    if (listening || asking || closed()) return;
+    if (!await askForMic() || closed()) return;
+    $('vCard').innerHTML = '';
+    rec = new SR();
+    rec.lang = 'en-NG';
+    rec.maxAlternatives = 5;
+    rec.onresult = e => handle(Array.from(e.results[0], a => a.transcript));
+    rec.onerror = e => status(
+      ['not-allowed', 'service-not-allowed'].includes(e.error)
+        ? BLOCKED
+        : e.error === 'no-speech' ? 'I heard nothing. Tap and try again.' : `Voice error: ${e.error}`);
+    rec.onend = () => { listening = false; micLabel(); };
+    try { rec.start(); listening = true; status('Say a name, then the score'); }
+    catch (err) { status('Could not start the mic. Tap again.'); }
+    micLabel();
+  }
+  const stop = () => { if (rec) { rec.onresult = null; rec.abort(); } };
+
+  // ── Understanding what was said ───────────
+  const UNITS = 'zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen'.split(' ');
+  const TENS = { twenty:20, thirty:30, forty:40, fifty:50, sixty:60, seventy:70, eighty:80, ninety:90 };
+
+  function parse(text) {
+    let t = text.toLowerCase().replace(/[,!?]|\.$/g, '').replace(/-/g, ' ');
+    t = t.replace(new RegExp(`\\b(${Object.keys(TENS).join('|')})\\b(?: (one|two|three|four|five|six|seven|eight|nine)\\b)?`, 'g'),
+                  (m, a, b) => TENS[a] + (b ? UNITS.indexOf(b) : 0));
+    t = t.replace(new RegExp(`\\b(${UNITS.join('|')})\\b`, 'g'), w => UNITS.indexOf(w))
+         .replace(/\b(a|one|1) hundred\b/g, '100')
+         .replace(/(\d+) point (\d+)/g, '$1.$2')
+         .replace(/(\d+) and (a )?half/g, '$1.5')
+         .replace(/\s*\b(marks?|points?)$/, '')
+         .replace(/ (to|too)$/, ' 2').replace(/ (for|four)$/, ' 4').replace(/ ate$/, ' 8');
+    const m = t.match(/^(.*?)\s*(\d+(?:\.\d+)?)$/);
+    if (!m) return null;
+    const name = m[1].replace(/\s*\b(got|gets|scored?|has)$/, '').trim();
+    return name ? { name, score: Number(m[2]) } : null;
+  }
+
+  // ── Fuzzy name matching ───────────────────
+  const clean = s => String(s).normalize('NFD').toLowerCase().replace(/[^a-z ]/g, '');
+  const sound = s => s.replace(/sh/g, 's').replace(/ph/g, 'f').replace(/(.)\1+/g, '$1').replace(/\Bh/g, '');
+
+  function similarity(a, b) {
+    let row = Array.from({ length: b.length + 1 }, (_, i) => i);
+    for (let i = 1; i <= a.length; i++) {
+      const next = [i];
+      for (let j = 1; j <= b.length; j++)
+        next[j] = Math.min(next[j-1] + 1, row[j] + 1, row[j-1] + (a[i-1] === b[j-1] ? 0 : 1));
+      row = next;
+    }
+    return 1 - row[b.length] / Math.max(a.length, b.length, 1);
+  }
+  const like = (a, b) => Math.max(similarity(a, b), similarity(sound(a), sound(b)));
+
+  function nameScore(spoken, student) {
+    const said = clean(spoken).split(' ').filter(Boolean);
+    const names = clean(fullName(student)).split(' ').filter(Boolean);
+    const free = [...names];
+    let total = 0;
+    said.forEach(word => {
+      const scores = free.map(n => like(word, n));
+      const best = Math.max(0, ...scores);
+      total += best;
+      if (best) free.splice(scores.indexOf(best), 1);
+    });
+    // second test handles names split by the recogniser, e.g. "Ade bayo"
+    const joined = Math.max(0, ...names.map(n => like(said.join(''), n)));
+    return Math.max(total / (said.length || 1), joined);
+  }
+
+  function handle(alternatives) {
+    let best = [];
+    alternatives.forEach(text => {
+      const p = parse(text);
+      if (!p) return;
+      const found = students.map(s => ({ s, p, rank: nameScore(p.name, s) }))
+                            .filter(x => x.rank >= 0.6)
+                            .sort((a, b) => b.rank - a.rank);
+      if (found.length && (!best.length || found[0].rank > best[0].rank)) best = found;
+    });
+    status(`Heard: “${alternatives[0]}”`);
+    if (!best.length) {
+      $('vCard').innerHTML = '<div class="alert alert-warning small">No match. Say the name, then the score, and try again.</div>';
+      return;
+    }
+    // several close matches (two "Sunday"s) → let the teacher choose
+    matches = best.filter(x => best[0].rank - x.rank < 0.1).slice(0, 4);
+    spokenScore = best[0].p.score;
+    showCard();
+  }
+
+  function showCard() {
+    const tab = $('vTab').value;
+    const max = getTabMaxScore(tab, CLASIII);
+    const over = max !== null && spokenScore > max;
+    $('vCard').innerHTML =
+      (matches.length > 1 ? '<div class="small mb-1">Which student?</div>' : '') +
+      matches.map((x, i) => {
+        const old = scores[x.s.studentId]?.[tab]?.[selectedSubject];
+        const had = old !== undefined && old !== '' ? `<div class="small text-warning">Replaces ${escapeHtml(old)}</div>` : '';
+        return `<div class="border rounded p-2 mb-2 d-flex align-items-center gap-2">
+          <div class="flex-grow-1">${escapeHtml(fullName(x.s))}${had}</div>
+          <strong class="fs-3">${spokenScore}</strong>
+          <button class="btn btn-success btn-sm" data-accept="${i}" ${over ? 'disabled' : ''}>Accept</button>
+        </div>`;
+      }).join('') +
+      (over ? `<div class="text-danger small mb-2">${spokenScore} is above the maximum of ${max}.</div>` : '') +
+      '<button class="btn btn-outline-danger w-100 mb-3" data-decline>Decline</button>';
+  }
+
+  function renderList() {
+    const items = [...list()];
+    const config = getTabConfigForClass(CLASIII);
+    $('vList').innerHTML = items.map(([key, e]) =>
+      `<li class="list-group-item d-flex gap-2 align-items-center">
+        <span class="flex-grow-1 small">${escapeHtml(e.name)} (${escapeHtml(config[e.tab] || e.tab)})</span>
+        <strong>${e.score}</strong>
+        <button class="btn-close" data-remove="${escapeHtml(key)}" aria-label="Remove"></button>
+      </li>`).join('');
+    $('vSubmit').textContent = items.length ? `Save all (${items.length})` : 'Save all';
+    $('vSubmit').disabled = !items.length;
+  }
+
+  // ── Events ────────────────────────────────
+  $('vOpen').onclick = () => {
+    if (!students.length) return showCustomErrorModal('No students loaded yet.');
+    const config = getTabConfigForClass(CLASIII);
+    $('vTab').innerHTML = Object.keys(config)
+      .filter(t => t !== 'Total' && !textTabs.includes(t))
+      .map(t => `<option value="${escapeHtml(t)}">${escapeHtml(config[t])}</option>`).join('');
+    $('vCard').innerHTML = '';
+    status('Choose the assessment, then speak');
+    micLabel(); renderList(); modal.show();
+  };
+  $('vMic').onclick = () => listening ? rec.stop() : listen();
+  $('vTab').onchange = () => { stop(); $('vCard').innerHTML = ''; };
+  $('vModal').addEventListener('hidden.bs.modal', stop);
+
+  $('vCard').onclick = e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.dataset.accept !== undefined) {
+      const s = matches[b.dataset.accept].s, tab = $('vTab').value;
+      list().set(`${s.studentId}|${tab}`, { id: s.studentId, tab, score: spokenScore, name: fullName(s) });
+      renderList();
+    }
+    $('vCard').innerHTML = '';
+    listen();                       // ready for the next student
+  };
+  $('vList').onclick = e => {
+    if (e.target.dataset.remove) { list().delete(e.target.dataset.remove); renderList(); }
+  };
+
+  $('vSubmit').onclick = () => {
+    stop();
+    if (!window.opener) return status('The score sheet was closed. Reopen voice entry from it.');
+    $('vSubmit').disabled = true; $('vSubmit').textContent = 'Saving…';
+    window.opener.postMessage({ type: 'voice-save', entries: [...list().values()] }, appOrigin);
+  };
+
+  window.addEventListener('message', e => {
+    if (e.source !== window.opener || !e.origin.endsWith('.googleusercontent.com')) return;
+    const d = e.data;
+    if (d.type === 'voice-init') {
+      if (appOrigin) return;
+      appOrigin = e.origin;
+      ({ students, scores, tabs, className: CLASIII, subject: selectedSubject } = d);
+      document.querySelector('#vModal .modal-title').textContent = `${selectedSubject}, ${CLASIII}`;
+      $('vOpen').click();
+    } else if (d.type === 'voice-saved') {
+      list().forEach(x => ((scores[x.id] ||= {})[x.tab] ||= {})[selectedSubject] = x.score);
+      list().clear(); renderList(); status(`${d.message} ✅`);
+    } else if (d.type === 'voice-failed') {
+      renderList(); status(`Not saved: ${d.message}`);
+    }
+  });
+
+  $('vModal').addEventListener('hidden.bs.modal', () => window.close());
+  window.addEventListener('beforeunload', e => { if (appOrigin && list().size) e.preventDefault(); });
+  if (window.opener) window.opener.postMessage({ type: 'voice-ready' }, '*');
+  else $('note').textContent = 'Open this page using the Voice entry button on your score sheet.';
+})();
+</script>
+</body>
+</html>
