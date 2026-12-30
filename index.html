@@ -59,6 +59,11 @@
   </section>
 </main>
 
+<dialog id="loading" class="border rounded-3 p-4 bg-body text-body text-center">
+  <div class="spinner-border text-warning mb-2" aria-hidden="true"></div>
+  <p class="mb-0" role="status">Saving scores…</p>
+</dialog>
+
 <dialog id="ask" class="border rounded-3 p-3 bg-body text-body" style="max-width:22rem">
   <p id="askText"></p>
   <div class="d-grid gap-2">
@@ -72,7 +77,7 @@
 (function () {
 let students = [], scores = {}, tabs = [], subject = '', appOrigin = '';
 let tab = '', rec, listening = false, asking = false, saving = false, guided = false;
-let matches = [], spokenScore = null, sent = [], next = null;
+let matches = [], spokenScore = null, sent = [], next = null, timer;
 const pending = new Map();
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const $ = id => document.getElementById(id);
@@ -206,8 +211,16 @@ const status = msg => $('status').textContent = msg;
     if (!window.opener || window.opener.closed) { next = null; return status('The score sheet was closed. Reopen voice entry from it.'); }
     sent = [...pending];
     saving = true; render();
+    $('loading').showModal();
+    timer = setTimeout(() => {
+      endLoading(); next = null; render();
+      status('No reply yet. Check the score sheet before saving again.');
+    }, 60000);
     window.opener.postMessage({ type: 'voice-save', entries: sent.map(([, e]) => e) }, appOrigin);
   }
+
+  function endLoading() { clearTimeout(timer); $('loading').close(); saving = false; }
+  $('loading').oncancel = e => e.preventDefault();
 
   // Runs the action straight away, or asks first if scores are unsaved
   function leave(action) {
@@ -297,10 +310,10 @@ const status = msg => $('status').textContent = msg;
         ((scores[x.id] ||= {})[x.tab] ||= {})[subject] = x.score;
         if (pending.get(key) === x) pending.delete(key);
       });
-      saving = false; render(); status(`${d.message} ✅`);
+      endLoading(); render(); status(`${d.message} ✅`);
       if (next) { next(); next = null; }
     } else if (d.type === 'voice-failed') {
-      saving = false; next = null; render(); status(`Not saved: ${d.message}`);
+      endLoading(); next = null; render(); status(`Not saved: ${d.message}`);
     }
   });
   window.addEventListener('beforeunload', e => { if (pending.size) e.preventDefault(); });
