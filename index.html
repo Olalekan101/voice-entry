@@ -24,7 +24,6 @@
 <main>
   <div class="d-flex justify-content-between align-items-center mb-2">
     <span class="text-secondary" id="title"></span>
-    <button id="close" class="btn btn-outline-secondary btn-sm">✕ Close</button>
   </div>
   <p id="note" class="text-center py-4">Connecting to your score sheet…</p>
 
@@ -57,6 +56,7 @@
     <ul id="list" class="list-group mb-2"></ul>
     <button id="save" class="btn btn-success btn-lg w-100"></button>
   </section>
+  <button id="close" class="btn btn-outline-secondary w-100 mt-2">✕ Close</button>
 </main>
 
 <dialog id="loading" class="border rounded-3 p-4 bg-body text-body text-center">
@@ -77,7 +77,7 @@
 (function () {
 let students = [], scores = {}, tabs = [], subject = '', appOrigin = '';
 let tab = '', rec, listening = false, asking = false, saving = false, guided = false;
-let matches = [], spokenScore = null, sent = [], next = null, timer;
+let matches = [], spokenScore = null, sent = [], next = null, timer, poll, draftKey = '';
 const pending = new Map();
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const $ = id => document.getElementById(id);
@@ -162,39 +162,39 @@ const status = msg => $('status').textContent = msg;
         <strong class="fs-4">${e.score}</strong>
         <button class="btn-close" data-remove="${esc(key)}" aria-label="Remove"></button>
       </li>`).join('');
+    if (draftKey) try {
+      pending.size ? localStorage.setItem(draftKey, JSON.stringify([...pending])) : localStorage.removeItem(draftKey);
+    } catch (e) {}
     $('save').textContent = saving ? 'Saving…' : pending.size ? `Save all (${pending.size})` : 'Save all';
     $('save').disabled = saving || !pending.size;
   }
 
-  async function listen() {
-    if (!SR) return status('This browser has no voice support. Use Chrome or Edge.');
-    if (listening || asking) return;
-    asking = true;
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      stream.getTracks().forEach(t => t.stop());
-    } catch (err) {
-      return status(err.name === 'NotAllowedError'
-        ? 'Microphone is blocked. Allow it from the icon beside the address, then reload.'
-        : `Could not use the microphone: ${err.name}`);
-    } finally { asking = false; }
-    if ($('work').hidden) return;
+  function listen(retry) {
+    if (!SR) return status('This browser has no voice support. Use Chrome, or Safari on iPhone.');
+    if (listening || $('work').hidden) return;
+    stop();
     $('card').innerHTML = '';
     rec = new SR();
     rec.lang = 'en-NG';
     rec.maxAlternatives = 5;
-    rec.interimResults = true;
     rec.onspeechstart = () => $('wave').classList.add('talk');
     rec.onspeechend = () => $('wave').classList.remove('talk');
     rec.onresult = e => {
       const result = e.results[0];
-      if (!result.isFinal) return status(`Hearing: “${Array.from(e.results, r => r[0].transcript).join('')}”`);
       handle(Array.from(result, a => a.transcript));
     };
-    rec.onerror = e => status(e.error === 'no-speech' ? 'I heard nothing. Tap the button.' : `Voice error: ${e.error}`);
+    rec.onerror = e => {
+      indicate(false);
+      if (e.error === 'not-allowed') return status('Microphone is blocked. Allow it from the icon beside the address, then reload.');
+      if (e.error === 'audio-capture' && !retry) return void setTimeout(() => listen(true), 600);
+      status('Please try again.');
+    };
     rec.onend = () => indicate(false);
     try { rec.start(); indicate(true); status('Listening… say the name and score'); }
-    catch (err) { status('Tap the button to speak.'); }
+    catch (err) {
+      if (!retry) return void setTimeout(() => listen(true), 600);
+      status('Please try again.');
+    }
   }
   function indicate(on) {
     listening = on;
@@ -212,6 +212,7 @@ const status = msg => $('status').textContent = msg;
     sent = [...pending];
     saving = true; render();
     $('loading').showModal();
+    poll = setInterval(() => window.opener?.postMessage({ type: 'voice-check' }, appOrigin), 3000);
     timer = setTimeout(() => {
       endLoading(); next = null; render();
       status('No reply yet. Check the score sheet before saving again.');
@@ -219,7 +220,7 @@ const status = msg => $('status').textContent = msg;
     window.opener.postMessage({ type: 'voice-save', entries: sent.map(([, e]) => e) }, appOrigin);
   }
 
-  function endLoading() { clearTimeout(timer); $('loading').close(); saving = false; }
+  function endLoading() { clearTimeout(timer); clearInterval(poll); $('loading').close(); saving = false; }
   $('loading').oncancel = e => e.preventDefault();
 
   // Runs the action straight away, or asks first if scores are unsaved
@@ -241,9 +242,9 @@ const status = msg => $('status').textContent = msg;
         .filter(x => x.rank >= 0.6).sort((a, b) => b.rank - a.rank);
       if (found.length && (!best.length || found[0].rank > best[0].rank)) best = found;
     });
-    status(`Heard: “${alternatives[0]}”`);
+    status('');
     if (!best.length) {
-      $('card').innerHTML = '<div class="alert alert-warning">No match. Tap the button and say the name, then the score.</div>';
+      $('card').innerHTML = '<div class="alert alert-warning">No match. Please try again.</div>';
       return;
     }
     matches = best.filter(x => best[0].rank - x.rank < 0.1).slice(0, 4);
@@ -305,7 +306,14 @@ const status = msg => $('status').textContent = msg;
         `<input type="radio" class="btn-check" name="tab" id="t${i}" value="${esc(t.key)}">
          <label class="btn btn-outline-warning" for="t${i}">${esc(t.label)}</label>`).join('');
       show('pick');
-    } else if (d.type === 'voice-saved') {
+      const key = `draft|${appOrigin}|${d.className}|${subject}`;
+      let old = [];
+      try { old = JSON.parse(localStorage.getItem(key)) || []; } catch (err) {}
+      old = old.filter(([, x]) => info(x.tab));
+      if (old.length && confirm(`Restore ${old.length} unsaved score(s) from last time?`)) old.forEach(([k, x]) => pending.set(k, x));
+      draftKey = key;
+      render();
+    } else if (d.type === 'voice-saved' && saving) {
       sent.forEach(([key, x]) => {
         ((scores[x.id] ||= {})[x.tab] ||= {})[subject] = x.score;
         if (pending.get(key) === x) pending.delete(key);
