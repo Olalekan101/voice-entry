@@ -18,6 +18,7 @@
   #wave.on:not(.talk) i { transform: scaleY(.5); }
   @media (prefers-reduced-motion: reduce) { #wave i { animation: none !important; height: 1.5rem; } }
   .score { font-size: 2.5rem; font-weight: 700; line-height: 1; }
+  dialog::backdrop { background: rgba(0, 0, 0, .7); }
 </style>
 </head>
 <body>
@@ -70,6 +71,15 @@
     <button class="btn btn-success" id="askSave">Save</button>
     <button class="btn btn-outline-danger" id="askDiscard">Discard</button>
     <button class="btn btn-outline-secondary" id="askCancel">Cancel</button>
+  </div>
+</dialog>
+
+<dialog id="restore" class="border rounded-4 p-0 bg-body text-body shadow-lg" style="width:min(22rem, 92vw)" aria-labelledby="restoreTitle">
+  <div class="border-bottom px-3 py-3"><h2 class="h5 mb-0" id="restoreTitle">Restore unsaved scores?</h2></div>
+  <p class="px-3 py-3 mb-0" id="restoreText"></p>
+  <div class="d-flex gap-2 border-top p-3">
+    <button class="btn btn-outline-danger flex-fill" id="restoreNo">Discard</button>
+    <button class="btn btn-success flex-fill" id="restoreYes">Restore</button>
   </div>
 </dialog>
 
@@ -269,6 +279,32 @@ const status = msg => $('status').textContent = msg;
       '<button class="btn btn-outline-danger w-100 mb-3" data-decline>Decline</button>';
   }
 
+  // Loads any unsaved scores; Restore goes straight to the recording page
+  function offerRestore(key) {
+    let old = [];
+    try { old = JSON.parse(localStorage.getItem(key)) || []; } catch (err) {}
+    old = old.filter(([, x]) => info(x.tab));
+    if (!old.length) { draftKey = key; return render(); }
+
+    const finish = restore => {
+      $('restore').close();
+      draftKey = key;
+      if (!restore) return render();   // also clears the stored draft
+      old.forEach(([k, x]) => pending.set(k, x));
+      tab = old[old.length - 1][1].tab;
+      document.querySelector(`#tabs input[value="${CSS.escape(tab)}"]`).checked = true;
+      $('next').disabled = false;
+      guided = true;
+      openWork();
+    };
+
+    $('restoreText').textContent = `You have ${old.length} unsaved score(s) from last time.`;
+    $('restoreYes').onclick = () => finish(true);
+    $('restoreNo').onclick = () => finish(false);
+    $('restore').oncancel = e => e.preventDefault();
+    $('restore').showModal();
+  }
+
   $('tabs').onchange = e => { tab = e.target.value; $('next').disabled = false; };
   $('next').onclick = () => guided ? openWork() : show('guide');
   $('start').onclick = () => { guided = true; openWork(); };
@@ -306,13 +342,7 @@ const status = msg => $('status').textContent = msg;
         `<input type="radio" class="btn-check" name="tab" id="t${i}" value="${esc(t.key)}">
          <label class="btn btn-outline-warning" for="t${i}">${esc(t.label)}</label>`).join('');
       show('pick');
-      const key = `draft|${appOrigin}|${d.className}|${subject}`;
-      let old = [];
-      try { old = JSON.parse(localStorage.getItem(key)) || []; } catch (err) {}
-      old = old.filter(([, x]) => info(x.tab));
-      if (old.length && confirm(`Restore ${old.length} unsaved score(s) from last time?`)) old.forEach(([k, x]) => pending.set(k, x));
-      draftKey = key;
-      render();
+      offerRestore(`draft|${appOrigin}|${d.className}|${subject}`);
     } else if (d.type === 'voice-saved' && saving) {
       sent.forEach(([key, x]) => {
         ((scores[x.id] ||= {})[x.tab] ||= {})[subject] = x.score;
