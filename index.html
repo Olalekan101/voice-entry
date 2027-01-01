@@ -57,11 +57,6 @@
   <button id="close" class="btn btn-outline-secondary w-100 mt-2">✕ Close</button>
 </main>
 
-<dialog id="loading" class="border rounded-3 p-4 bg-body text-body text-center">
-  <div class="spinner-border text-warning mb-2" aria-hidden="true"></div>
-  <p class="mb-0" role="status">Sending scores…</p>
-</dialog>
-
 <dialog id="ask" class="border rounded-3 p-3 bg-body text-body" style="max-width:22rem">
   <p id="askText"></p>
   <div class="d-grid gap-2">
@@ -83,8 +78,8 @@
 <script>
 (function () {
 let students = [], scores = {}, tabs = [], subject = '', appOrigin = '';
-let tab = '', rec, listening = false, saving = false, guided = false;
-let matches = [], spokenScore = null, next = null, timer, draftKey = '';
+let tab = '', rec, listening = false, guided = false;
+let matches = [], spokenScore = null, next = null, draftKey = '';
 const pending = new Map();
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const $ = id => document.getElementById(id);
@@ -171,8 +166,8 @@ const status = msg => $('status').textContent = msg;
     if (draftKey) try {
       pending.size ? localStorage.setItem(draftKey, JSON.stringify([...pending])) : localStorage.removeItem(draftKey);
     } catch (e) {}
-    $('save').textContent = saving ? 'Sending…' : pending.size ? `Save all (${pending.size})` : 'Save all';
-    $('save').disabled = saving || !pending.size;
+    $('save').textContent = pending.size ? `Save all (${pending.size})` : 'Save all';
+    $('save').disabled = !pending.size;
   }
 
   function listen(retry) {
@@ -212,26 +207,19 @@ const status = msg => $('status').textContent = msg;
     indicate(false);
   }
 
-  // Hands the scores to the score sheet, which saves them
+  // Hands the scores to the score sheet and closes straight away.
+  // The stored draft stays until the sheet shows these scores as saved.
   function save() {
     stop();
     if (!window.opener || window.opener.closed) { next = null; return status('The score sheet was closed. Reopen voice entry from it.'); }
-    saving = true; render();
-    $('loading').showModal();
-    timer = setTimeout(() => {
-      endLoading(); next = null; render();
-      status('The score sheet did not respond. Your scores are still here.');
-    }, 8000);
     window.opener.postMessage({ type: 'voice-save', entries: [...pending.values()] }, appOrigin);
+    pending.clear();   // stops the "leave page?" warning
+    window.close();
   }
-
-  function endLoading() { clearTimeout(timer); $('loading').close(); saving = false; }
-  $('loading').oncancel = e => e.preventDefault();
 
   // Runs the action straight away, or asks first if scores are unsaved
   function leave(action) {
     stop();
-    if (saving) { next = action; return; }
     if (!pending.size) return action();
     next = action;
     $('askText').textContent = `You have ${pending.size} unsaved score(s). Save them first?`;
@@ -278,7 +266,8 @@ const status = msg => $('status').textContent = msg;
   function offerRestore(key) {
     let old = [];
     try { old = JSON.parse(localStorage.getItem(key)) || []; } catch (err) {}
-    old = old.filter(([, x]) => info(x.tab));
+    // skip scores the sheet already has
+    old = old.filter(([, x]) => info(x.tab) && String(scores[x.id]?.[x.tab]?.[subject]) !== String(x.score));
     if (!old.length) { draftKey = key; return render(); }
 
     const finish = restore => {
@@ -321,7 +310,7 @@ const status = msg => $('status').textContent = msg;
     listen();
   };
   $('list').onclick = e => {
-    if (e.target.dataset.remove && !saving) { pending.delete(e.target.dataset.remove); render(); }
+    if (e.target.dataset.remove) { pending.delete(e.target.dataset.remove); render(); }
   };
   $('save').onclick = save;
 
@@ -337,12 +326,6 @@ const status = msg => $('status').textContent = msg;
          <label class="btn btn-outline-warning" for="t${i}">${esc(t.label)}</label>`).join('');
       show('pick');
       offerRestore(`draft|${appOrigin}|${d.className}|${subject}`);
-    } else if (d.type === 'voice-received') {
-      endLoading();
-      pending.clear(); render();   // also clears the voice draft
-      window.close();
-    } else if (d.type === 'voice-failed') {
-      endLoading(); next = null; render(); status(`Not saved: ${d.message}`);
     }
   });
   window.addEventListener('beforeunload', e => { if (pending.size) e.preventDefault(); });
