@@ -46,10 +46,7 @@
   </section>
 
   <section id="work" hidden>
-    <div class="d-flex justify-content-between align-items-center gap-2">
-      <div><div class="h4 mb-0" id="current"></div><div class="small text-secondary" id="progress"></div></div>
-      <button id="switch" class="btn btn-outline-light btn-sm">Switch assessment</button>
-    </div>
+    <div><div class="h4 mb-0" id="current"></div><div class="small text-secondary" id="progress"></div></div>
     <div id="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
     <button id="mic" class="btn btn-warning btn-lg w-100 mb-2">🎤 Tap and speak</button>
     <div id="status" class="text-center mb-3" role="status"></div>
@@ -62,7 +59,7 @@
 
 <dialog id="loading" class="border rounded-3 p-4 bg-body text-body text-center">
   <div class="spinner-border text-warning mb-2" aria-hidden="true"></div>
-  <p class="mb-0" role="status">Saving scores…</p>
+  <p class="mb-0" role="status">Sending scores…</p>
 </dialog>
 
 <dialog id="ask" class="border rounded-3 p-3 bg-body text-body" style="max-width:22rem">
@@ -86,8 +83,8 @@
 <script>
 (function () {
 let students = [], scores = {}, tabs = [], subject = '', appOrigin = '';
-let tab = '', rec, listening = false, asking = false, saving = false, guided = false;
-let matches = [], spokenScore = null, sent = [], next = null, timer, poll, draftKey = '';
+let tab = '', rec, listening = false, saving = false, guided = false;
+let matches = [], spokenScore = null, next = null, timer, draftKey = '';
 const pending = new Map();
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const $ = id => document.getElementById(id);
@@ -124,10 +121,10 @@ const status = msg => $('status').textContent = msg;
   function similarity(a, b) {
     let row = Array.from({ length: b.length + 1 }, (_, i) => i);
     for (let i = 1; i <= a.length; i++) {
-      const next = [i];
+      const cur = [i];
       for (let j = 1; j <= b.length; j++)
-        next[j] = Math.min(next[j-1] + 1, row[j] + 1, row[j-1] + (a[i-1] === b[j-1] ? 0 : 1));
-      row = next;
+        cur[j] = Math.min(cur[j-1] + 1, row[j] + 1, row[j-1] + (a[i-1] === b[j-1] ? 0 : 1));
+      row = cur;
     }
     return 1 - row[b.length] / Math.max(a.length, b.length, 1);
   }
@@ -139,16 +136,15 @@ const status = msg => $('status').textContent = msg;
     const free = [...names];
     let total = 0;
     said.forEach(word => {
-      const scores = free.map(n => like(word, n));
-      const best = Math.max(0, ...scores);
+      const ranks = free.map(n => like(word, n));
+      const best = Math.max(0, ...ranks);
       total += best;
-      if (best) free.splice(scores.indexOf(best), 1);
+      if (best) free.splice(ranks.indexOf(best), 1);
     });
     // second test handles names split by the recogniser, e.g. "Ade bayo"
     const joined = Math.max(0, ...names.map(n => like(said.join(''), n)));
     return Math.max(total / (said.length || 1), joined);
   }
-
 
   function show(screen) {
     ['pick', 'guide', 'work'].forEach(id => $(id).hidden = id !== screen);
@@ -175,7 +171,7 @@ const status = msg => $('status').textContent = msg;
     if (draftKey) try {
       pending.size ? localStorage.setItem(draftKey, JSON.stringify([...pending])) : localStorage.removeItem(draftKey);
     } catch (e) {}
-    $('save').textContent = saving ? 'Saving…' : pending.size ? `Save all (${pending.size})` : 'Save all';
+    $('save').textContent = saving ? 'Sending…' : pending.size ? `Save all (${pending.size})` : 'Save all';
     $('save').disabled = saving || !pending.size;
   }
 
@@ -216,21 +212,20 @@ const status = msg => $('status').textContent = msg;
     indicate(false);
   }
 
+  // Hands the scores to the score sheet, which saves them
   function save() {
     stop();
     if (!window.opener || window.opener.closed) { next = null; return status('The score sheet was closed. Reopen voice entry from it.'); }
-    sent = [...pending];
     saving = true; render();
     $('loading').showModal();
-    poll = setInterval(() => window.opener?.postMessage({ type: 'voice-check' }, appOrigin), 3000);
     timer = setTimeout(() => {
       endLoading(); next = null; render();
-      status('No reply yet. Check the score sheet before saving again.');
-    }, 60000);
-    window.opener.postMessage({ type: 'voice-save', entries: sent.map(([, e]) => e) }, appOrigin);
+      status('The score sheet did not respond. Your scores are still here.');
+    }, 8000);
+    window.opener.postMessage({ type: 'voice-save', entries: [...pending.values()] }, appOrigin);
   }
 
-  function endLoading() { clearTimeout(timer); clearInterval(poll); $('loading').close(); saving = false; }
+  function endLoading() { clearTimeout(timer); $('loading').close(); saving = false; }
   $('loading').oncancel = e => e.preventDefault();
 
   // Runs the action straight away, or asks first if scores are unsaved
@@ -308,7 +303,6 @@ const status = msg => $('status').textContent = msg;
   $('tabs').onchange = e => { tab = e.target.value; $('next').disabled = false; };
   $('next').onclick = () => guided ? openWork() : show('guide');
   $('start').onclick = () => { guided = true; openWork(); };
-  $('switch').onclick = () => leave(() => show('pick'));
   $('close').onclick = () => leave(() => window.close());
   $('askSave').onclick = () => { $('ask').close(); save(); };
   $('askDiscard').onclick = () => { $('ask').close(); pending.clear(); render(); next(); next = null; };
@@ -343,13 +337,10 @@ const status = msg => $('status').textContent = msg;
          <label class="btn btn-outline-warning" for="t${i}">${esc(t.label)}</label>`).join('');
       show('pick');
       offerRestore(`draft|${appOrigin}|${d.className}|${subject}`);
-    } else if (d.type === 'voice-saved' && saving) {
-      sent.forEach(([key, x]) => {
-        ((scores[x.id] ||= {})[x.tab] ||= {})[subject] = x.score;
-        if (pending.get(key) === x) pending.delete(key);
-      });
-      endLoading(); render(); status(`${d.message} ✅`);
-      if (next) { next(); next = null; }
+    } else if (d.type === 'voice-received') {
+      endLoading();
+      pending.clear(); render();   // also clears the voice draft
+      window.close();
     } else if (d.type === 'voice-failed') {
       endLoading(); next = null; render(); status(`Not saved: ${d.message}`);
     }
