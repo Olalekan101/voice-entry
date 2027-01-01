@@ -57,6 +57,11 @@
   <button id="close" class="btn btn-outline-secondary w-100 mt-2">✕ Close</button>
 </main>
 
+<dialog id="loading" class="border rounded-3 p-4 bg-body text-body text-center">
+  <div class="spinner-border text-warning mb-2" aria-hidden="true"></div>
+  <p class="mb-0" role="status" id="loadingText"></p>
+</dialog>
+
 <dialog id="ask" class="border rounded-3 p-3 bg-body text-body" style="max-width:22rem">
   <p id="askText"></p>
   <div class="d-grid gap-2">
@@ -212,10 +217,18 @@ const status = msg => $('status').textContent = msg;
   function save() {
     stop();
     if (!window.opener || window.opener.closed) { next = null; return status('The score sheet was closed. Reopen voice entry from it.'); }
-    window.opener.postMessage({ type: 'voice-save', entries: [...pending.values()] }, appOrigin);
-    pending.clear();   // stops the "leave page?" warning
-    window.close();
+    const entries = [...pending.values()];
+    $('loadingText').textContent = `Sending ${entries.length} score(s) to your score sheet…`;
+    $('loading').showModal();
+    window.opener.postMessage({ type: 'voice-sending' }, appOrigin);   // sheet shows its loader
+    setTimeout(() => {
+      window.opener?.postMessage({ type: 'voice-save', entries }, appOrigin);
+      pending.clear();   // stops the "leave page?" warning
+      window.close();
+    }, 2000);
   }
+
+  $('loading').oncancel = e => e.preventDefault();
 
   // Runs the action straight away, or asks first if scores are unsaved
   function leave(action) {
